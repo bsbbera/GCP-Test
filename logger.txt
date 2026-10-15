@@ -1,29 +1,73 @@
-**Subject:** Escalation: Scope & Technical Alignment | MIC Data Readiness
+Treat the grain as **the lowest level present in each hierarchy**. Find which hierarchies a table touches, find the deepest level of each, and combine them.
 
----
+**How to read a column name**
 
-Dear [Project Manager Name] and [Line Manager Name],
+1. Lowercase the name and split it on `_`.
+2. Strip these suffixes: `_key`, `_sk`, `_nk`, `_id`, `_cd`, `_code`, `_vl`, `_num`, `_no`, `_hist`, `_reference`, `_ref`.
+3. Match the remaining tokens against the patterns below.
+4. Keep only the lowest level matched in each hierarchy.
 
-I would like to raise key delivery risks on the MIC Data Readiness project following our recent discussions with Viral. Shifting requirements and tooling constraints are impacting our ability to meet the current deadlines.
+**Product** (highest level first)
 
-**Key Concerns:**
+| Level | Fuzzy patterns |
+|---|---|
+| Category | `category`, `cat`, `bu`, `business_unit` |
+| Sub-category | `subcat`, `sub_category`, `segment` |
+| Brand | `brand` |
+| Sub-brand | `sub_brand`, `variant`, `flavour`, `flavor` |
+| PPG | `ppg`, `promoted_product_group`, `price_group` |
+| Material / SKU | `material`, `matnr`, `sku`, `prod`, `product`, `item`, `internal_item`, `zrep` |
+| Consumer unit (EAN) | `ean`, `gtin`, `upc`, `barcode`, `retailer_prod` |
 
-* **Tooling Constraints:** The client requires a fully agentic workflow, but Amazon Q hallucinates significantly, even on small test batches of 100–200 tables.
-* **Scope Creep:** Although manual GCP queries were initially ruled out, the client now expects manual profiling and fallback work via Databricks Genie without defined templates or acceptance criteria.
-* **High Meeting Overhead:** The team attends three daily calls (11:00 AM, 4:00 PM, and 7:00 PM). Directions and templates shift in almost every discussion, yet deadlines remain fixed.
+**Customer**
 
+| Level | Fuzzy patterns |
+|---|---|
+| Channel | `channel`, `trade_channel`, `service_channel` |
+| Global / key account | `global_account`, `key_account`, `kam`, `cust_grp`, `customer_group` |
+| Customer hierarchy | `customer_hier`, `cust_hier`, `hier_l1` … `hier_l6` |
+| Banner / retailer | `banner`, `retailer`, `chain` |
+| Sold-to | `sold_to`, `soldto`, `kunnr`, `customer`, `cust`, `payer`, `bill_to` |
+| Ship-to | `ship_to`, `shipto`, `delivery_point` |
+| Store | `store`, `outlet`, `pos`, `door` |
 
+**Geography and sales org**
 
-**Support Needed:**
+| Level | Fuzzy patterns |
+|---|---|
+| Region | `region`, `amer`, `emea`, `amea`, `zone` |
+| Country | `country`, `ctry`, `market` |
+| Sales org | `sales_org`, `vkorg`, `company_code`, `bukrs` |
+| Sales office / territory | `sales_office`, `territory`, `district`, `area` |
+| Sales rep | `sales_rep`, `rep`, `salesman` |
 
-1. **Scope Freeze:** Finalize baseline expectations, approval criteria, and templates with the client.
-2. **Tooling & Manual Effort Alignment:** Agree on acceptable error handling for Amazon Q and define the exact scope of Databricks Genie profiling.
-3. **Meeting Consolidation:** Reduce the three daily touchpoints to a single daily sync so the team has focused development time.
+**Supply**
 
-Could we connect briefly today for an internal alignment call before our next client sync?
+| Level | Fuzzy patterns |
+|---|---|
+| Plant / DC | `plant`, `werks`, `dc`, `warehouse`, `whse`, `site` |
+| Storage location | `sloc`, `storage_loc`, `lgort`, `bin` |
 
-Best regards,
+**Time**
 
-[Your Name]
+| Level | Fuzzy patterns |
+|---|---|
+| Year | `year`, `fy`, `fiscal_year` |
+| Quarter | `quarter`, `qtr` |
+| Month / Period | `month`, `mth`, `period`, `fiscal_period` |
+| Week | `week`, `wk`, `yearweek` |
+| Day | `date`, `day`, `dt`, `sales_date` |
+| Validity | `valid_from` + `valid_to`, `effective_*` (this means history is tracked) |
 
-[Your Title / Role]
+**Qualifiers** (add these to the grain only if they vary per key): `uom`, `currency`, `fact_type`, `data_grain`, `scenario` (actual, plan, forecast), `version`, `promo`.
+
+**Ignore**: measures (`*_amt`, `*_qty`, `*_pct`, `*_value`), descriptive columns (`*_name`, `*_desc`, `is_*`, `*_flag`), and technical columns (`bq_*`, `pipeline_*`, `source_*`, `file_*`, `*_timestamp`).
+
+**Special cases to watch**
+
+- **Key/value columns** like `other_dimension_1_key_name` and `other_dimension_1_key_vl` (as in `t_fct_epos_targets_amer`): the column name doesn't tell you the level. Query `SELECT DISTINCT other_dimension_1_key_name` to see the real dimensions.
+- **Generic hierarchy keys** like `product_hier_key_vl`: the level is stored in the data, so check the distinct values or a level column.
+- **Retailer POS data** (`retailer_prod_id`, `retailer_store_id`) uses the retailer's own codes. Tag these as Product (EAN) and Store, with the retailer as context.
+
+**Example**
+`t_fct_ecom_stock_wk_us` gives Product = EAN/Retailer item, Customer = Store (with Retailer), Time = Week, so the grain is **Retailer Store × Retailer Item × Week**, plus `fact_type` if it varies.
