@@ -20,6 +20,21 @@ You can rebuild it in Quick, with one exception: an agent's output can't be writ
 6. **Datasets → New dataset → S3** (manifest file) → **SPICE**, then **Schedule refresh** for just after the trigger.
 7. **New analysis → Generate Analysis** (describe the dashboard), adjust it, then **Publish**. From then on the dashboard updates after every run.
 
+[ Source data ]  SharePoint / files / connectors
+        |
+        v
+[ Quick Automate - scheduled trigger ]
+   Agent 1 (role + tools) -> Agent 2 (role + tools) -> Code step
+        |
+        v
+[ S3 bucket ]  CSV, same path each run
+        |
+        v
+[ Quick Sight dataset ]  SPICE, scheduled refresh
+        |
+        v
+[ Dashboard ]  Generate Analysis -> Publish (auto-updates)
+
 The flowchart follows.
 
 The agents run inside Quick on a schedule. Their output lands in S3, and the dashboard picks it up at each scheduled refresh.
