@@ -1,25 +1,40 @@
-DECLARE tbls ARRAY<STRING> DEFAULT [
-  'proj1.dataset1.table1',
-  'proj2.dataset2.table2'
-  -- ... paste all 73 here
-];
+You can rebuild it in Quick, with one exception: an agent's output can't be written straight into a Quick Sight dataset. Neither the AWS docs nor the 2026 release notes show a "write to dataset" action. The workable pattern is that **Automate writes a file to S3 using the S3 integration that Quick offers**, and Quick Sight refreshes from that file on a schedule. The S3 bucket is just storage, configured from inside Quick. Refresh is on a schedule (as often as hourly, and incremental refresh exists for SQL-based SPICE datasets). It does not update the instant the data changes.
 
-CREATE TEMP TABLE result (table_ref STRING, source_system STRING, note STRING);
+**How your Databricks pieces map to Quick**
 
-FOR t IN (SELECT x FROM UNNEST(tbls) AS x) DO
-  BEGIN
-    EXECUTE IMMEDIATE FORMAT("""
-      INSERT INTO result
-      SELECT DISTINCT '%s', CAST(source_system AS STRING), 'OK'
-      FROM `%s`
-    """, t.x, t.x);
-  EXCEPTION WHEN ERROR THEN
-    INSERT INTO result VALUES (t.x, NULL, @@error.message);
-  END;
-END FOR;
+| Databricks | Quick |
+|---|---|
+| Agents with roles | **Custom Agent** nodes in one Automate project, chained through variables |
+| Python tools | **Code** actions (restricted Python, no pandas), usable as agent tools |
+| MCP tools | **Custom MCP connector**. The MCP server itself still has to be hosted somewhere; if that isn't allowed, rewrite those tools as Code actions or REST actions |
+| Orchestrator / schedule | Automate **Deploy → Create Trigger** |
+| Output table | S3 file → **SPICE dataset** |
+| Dashboard | **Generate Analysis** → Publish |
 
--- Unique source systems
-SELECT DISTINCT source_system FROM result WHERE note = 'OK';
+**Steps**
+1. **Integrations:** add **Amazon S3** (and MCP or SharePoint if needed) under **Connections → Integrations**, then attach them to the automation group.
+2. **Automations → Create Project → Start building.**
+3. On the canvas, add **Custom Agent** steps, one per role. For each one, set **Instructions**, add tools under **Actions** (Code, MCP, S3), set **Structured Output** and set **Agent response**. Chain them with variables.
+4. Add a final **Code** step that turns the result into CSV text, then an **S3 action** that writes it to the same path every run.
+5. Test with **Run** / **Debug**, then **Commit → Deploy → Create Trigger** (for example hourly).
+6. **Datasets → New dataset → S3** (manifest file) → **SPICE**, then **Schedule refresh** for just after the trigger.
+7. **New analysis → Generate Analysis** (describe the dashboard), adjust it, then **Publish**. From then on the dashboard updates after every run.
 
--- Tables that failed (missing column, permission, etc.)
-SELECT table_ref, note FROM result WHERE note != 'OK';
+The flowchart follows.
+
+The agents run inside Quick on a schedule. Their output lands in S3, and the dashboard picks it up at each scheduled refresh.
+
+**Things that don't map cleanly:**
+- **No agent-to-agent protocol:** Quick has none, so the agents can only be chained in sequence on the Automate canvas.
+- **Code limits:** code steps can't use pandas or call other actions.
+- **MCP tools need hosting:** they still have to run on a server Quick can reach.
+- **Conflicting sources on the S3 write:** the S3 integration is listed in the Automate docs, but one AWS blog says a native export to S3 isn't available. Check in your console that the S3 action can write an object before you build the rest.
+
+Sources:
+- [Custom agents (S3 among the agent's integration actions)](https://docs.aws.amazon.com/quick/latest/userguide/automate-custom-agents.html)
+- [Doc history (Automate actions update, Mar 2026)](https://docs.aws.amazon.com/quick/latest/userguide/doc-history.html)
+- [SharePoint → S3 → Quick Sight (Builder)](https://builder.aws.com/content/3C5qQzzxeqa6kc9mOrVRwpHQaP8/export-sharepoint-lists-to-amazon-quick-sight-datasets-using-natural-language-in-amazon-quick)
+- [Community: no native dataset write-back](https://community.amazonquicksight.com/t/can-quick-sight-write-user-selected-values-back-to-a-dataset/52637)
+- [Community: SharePoint not a dataset source](https://community.amazonquick.com/t/how-can-i-auto-sync-sharepoint-excel-files-as-basis-for-quick-datasets/53362)
+- [Generate Analysis](https://aws.amazon.com/about-aws/whats-new/2026/05/amazon-quick-generates-analyses-from-natural-language-prompts/)
+- [Always-on agents (Sep 2026)](https://aws.amazon.com/about-aws/whats-new/2026/09/amazon-quick-always-on-agents-sharper-feed-enterprise-controls/)
