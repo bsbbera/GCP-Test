@@ -74,6 +74,29 @@ class Handler(BaseHTTPRequestHandler):  # turns a browser request into a Functio
         pass
 
 
+def mcp_checks():
+    """Talk to mcp_server.py exactly like the Quick desktop app does (stdio)."""
+    import subprocess
+    env = dict(os.environ, DASH_PORT="8765")
+    env.pop("DASH_KEY", None)
+    p = subprocess.run([sys.executable, "mcp_server.py"], env=env, capture_output=True, text=True, timeout=20,
+                       input="\n".join(json.dumps(m) for m in [
+                           {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+                           {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                           {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                           {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                            "params": {"name": "set_grouping", "arguments": {"group_by": "product"}}},
+                           {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                            "params": {"name": "set_grouping", "arguments": {"group_by": "colour"}}}]) + "\n")
+    r = [json.loads(l) for l in p.stdout.splitlines()]
+    assert [x["id"] for x in r] == [1, 2, 3, 4], p.stdout + p.stderr  # no reply to the notification
+    assert r[0]["result"]["serverInfo"]["name"] == "dashboard-tools"
+    assert len(r[1]["result"]["tools"]) == 5
+    assert json.loads(r[2]["result"]["content"][0]["text"])["group"]["by"] == "product"
+    assert r[3]["result"]["isError"] is True
+    print("mcp stdio checks passed")
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["serve"]:
         print("dashboard: http://localhost:8000/?key=demo")
@@ -84,3 +107,5 @@ if __name__ == "__main__":
         print(json.dumps(r.get("view", r), indent=1))
     else:
         checks()
+        mcp_checks()
+

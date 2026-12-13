@@ -32,11 +32,18 @@ flowchart LR
 | Reporter | `get_dashboard` | Everything above. Read-only. Answers questions with computed numbers. |
 | Dashboard Assistant (chat) | all | Decides which specialist to use. |
 
+## Start here
+
+- **No AWS access (typical inside an organization)?** Go to **[QUICK_UI_GUIDE.md](QUICK_UI_GUIDE.md)** and follow **Path A**. The Quick desktop app runs `mcp_server.py` on your laptop, so you need no endpoint, no S3 and no Lambda.
+- **Teammates need it without your laptop?** Follow **Path B** in the same guide. It explains what an MCP server endpoint is and three ways to get one.
+- **You have an AWS account and want it hosted there?** Part B below (Lambda + AgentCore).
+
 ## Files
 
 | File | What |
 |---|---|
 | `lambda_function.py` | The 5 tools, the filter → group pipeline, and two entry doors (Gateway for agents, Function URL for the dashboard). |
+| `mcp_server.py` | MCP server + dashboard in one file, standard library only. The Quick desktop app runs it locally (Path A); `--http` mode gives you an endpoint (Path B). |
 | `dashboard.html` | The front end: D3 bar and pie charts, controls, add-row form, CSV upload, activity feed. It polls every 2 seconds. |
 | `tools.json` | Tool schemas you paste into AgentCore Gateway. |
 | `sales.csv` | A second dataset to upload (it adds a `channel` column). The app starts with built-in sample data. |

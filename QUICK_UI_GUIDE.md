@@ -9,50 +9,129 @@ This page covers **only the Amazon Quick screens**. By the end you will have:
 Every change shows up live on the D3 dashboard.
 
 > **Labels.** UI labels in "quotes" are taken from the AWS Quick user guide (Dec 2026). Lines marked ⚠️ are not described in the docs; follow what your screen shows.
-> **Needs:** a Quick **Enterprise** subscription (required for MCP connectors) and permission to create agents.
+> **Needs:** the Quick **desktop app** for Path A. Path B's cloud MCP connectors need a Quick **Enterprise** subscription. You also need permission to create agents. **No AWS access is needed** for Path A.
 
 ---
 
-## 0. Have these 5 values ready (from README Part B, Steps 1–5)
+## 0. First, what is an "MCP server endpoint", and do you even need one?
 
-| Value | Example | Where it came from |
+An **MCP server** is the program that holds your tools; here, `mcp_server.py`. Quick's agents ask it for its tool list, then call the tools. Quick can reach your MCP server in two ways:
+
+| | **Path A: Local connector** (start here) | **Path B: Cloud connector** |
 |---|---|---|
-| MCP server endpoint | `https://….gateway.bedrock-agentcore.us-east-1.amazonaws.com/mcp` | AgentCore Gateway URL |
-| Client ID | `4f1k…` | Cognito app client |
-| Client Secret | `1a2b…` | Cognito app client |
-| Token URL | `https://<domain>.auth.us-east-1.amazoncognito.com/oauth2/token` | Cognito domain + `/oauth2/token` |
-| Dashboard link | `https://abc.lambda-url.us-east-1.on.aws/?key=k7Qp2xZ9` | Lambda Function URL + `?key=` |
+| What Quick needs from you | A **command** to start the server: `python3 /path/to/mcp_server.py` | An **MCP server endpoint**: a public `https://…/mcp` URL |
+| Who runs the server | The Quick **desktop app** starts it on your laptop | Some machine on the internet |
+| AWS / S3 / Lambda needed? | **No** | Only if you choose to host it on AWS |
+| Who can use it | Only you, while the desktop app is open | Anyone you share the connector with |
+| Good for | Building and demoing | Sharing with your team |
 
-Open the **dashboard link** in a browser tab now and keep it visible. You'll watch it change in every phase below.
+> **Why no URL in Path A:** the endpoint is only needed when **Quick's cloud** has to reach your server over the internet. In Path A the desktop app on your own laptop starts the server and talks to it directly, so there is no URL.
+
+Do **Path A** first. Do **Path B** only when teammates need to use it without your laptop.
 
 ---
 
-## Phase 1: Connect your tools (MCP connector) · ~5 min
+## Phase 1A: Local connector (no endpoint, no cloud) · ~10 min
 
-1. In Quick, choose **"Customize"**, then the **"Connectors"** tab.
-   *(Some pages call this the "Integrations" tab. It is the same place.)*
-2. Choose **"Create"**, then **"Cloud connector"**.
-3. In the list, find and choose **"Model Context Protocol (MCP)"**.
-4. The **"Create Integration"** page opens. Fill in:
+### 1. Get the files onto your laptop
+1. Open https://github.com/bsbbera/GCP-Test, click the green **Code** button, then **Download ZIP**.
+2. Unzip it and move the folder somewhere simple, for example your home folder, renamed to `quick-demo`.
+3. Open **Terminal** (Mac) or **PowerShell** (Windows) and run:
+   ```bash
+   cd ~/quick-demo
+   python3 --version
+   python3 test_local.py
+   ```
+   - You need Python **3.9 or newer**. On Windows the command may be `python` or `py`.
+   - Expected output: `all checks passed` and `mcp stdio checks passed`.
+   - Nothing needs installing: the code uses only Python's built-in modules.
+4. Write down two **full paths**. Quick needs full paths, not `~`-shortcuts it might not expand.
+   ```bash
+   which python3        # e.g. /usr/bin/python3   (Windows: where python)
+   pwd                  # e.g. /Users/you/quick-demo
+   ```
+   - **Command** = the output of `which python3`
+   - **Arguments** = `<pwd output>/mcp_server.py`, for example `/Users/you/quick-demo/mcp_server.py`
+
+### 2. Install and open the Quick desktop app
+Local connectors only exist in the **desktop app**, not the browser version. ⚠️ The docs don't say where the download lives. Look for "Download desktop app" in Quick's menus, or ask your Quick admin or IT. Sign in with your normal org login.
+
+### 3. Create the local connector
+1. In the desktop app, choose **"Customize"**, then the **"Connectors"** tab.
+2. Choose **"Create"**, then **"Local connector"**.
+3. The dialog offers three types: **"Local"**, **"Import"**, **"Remote"**. Choose **"Local"**.
+4. Fill in:
    - **"Name":** `Dashboard Tools`
+   - **"Command":** your `which python3` output, for example `/usr/bin/python3`
+   - **"Arguments":** `/Users/you/quick-demo/mcp_server.py`
    - **"Description":** `Python tools behind the live sales dashboard`
-   - **"MCP server endpoint":** *your MCP endpoint*
+   - **"Environment variables":** leave empty. *(Optional: `DASH_PORT` = `8001` if port 8000 is already used on your laptop.)*
+   - **"Timeout (seconds)":** `30`
+5. Save. The connector appears in the list with **Type: Local**. Make sure its status toggle is **on**.
+6. In the connector's actions menu, choose **"Try it"**. Quick opens a chat with the connector attached. Type:
+   `Use Dashboard Tools get_dashboard and show me view.groups`
+   ✅ You get a table: South 23 · East 22 · West 20 · North 15 (the built-in sample data).
+7. Open **http://localhost:8000** in your browser. That's your live dashboard, served by the same program. Keep this tab open.
+   - The data is saved in a `quick-demo-data` folder in your home folder.
+   - To start fresh, delete that folder.
+
+**Path A limits:**
+- **Only you can use it**, and only while the desktop app is open. A local connector belongs to you and can't be shared.
+- **Agents and flows:** the docs promise local tools for agents **in chat** and in **scheduled tasks**. ⚠️ They don't say whether custom agents (Phase 2) and flows (Phase 5) can pick a local connector. If `Dashboard Tools` doesn't appear in an agent's **"Connectors"** picker, demo with plain Quick chat plus the connector (step 6 above), or switch to Path B.
+
+---
+
+## Phase 1B: Cloud connector (you need an endpoint) · ~20 min
+
+Quick's cloud runs inside AWS, so it **can't see `localhost` on your laptop**. It needs a public `https://` URL. Pick one of three ways to get it:
+
+### Option B1: Ask your platform / cloud team (best inside an organization)
+Send them `mcp_server.py`, `lambda_function.py`, `dashboard.html` and `tools.json`, with this message:
+
+> *"Please host this Python 3 app (standard library only, no packages) behind HTTPS. Start command: `DASH_KEY=<a secret> python3 mcp_server.py --http`. It listens on `127.0.0.1:8000`, so please put your reverse proxy / load balancer in front of it. I need the public URL. It serves `/mcp` (an MCP endpoint for Amazon Quick, authenticated by the header `X-API-Key: <secret>`) and `/` (a dashboard, `?key=<secret>`). It writes its data to `~/quick-demo-data`."*
+
+They give you back a URL, for example `https://quick-demo.internal.example.com`.
+- **Your MCP server endpoint** = that URL + `/mcp`
+- **Your dashboard** = that URL + `/?key=<secret>`
+
+### Option B2: Tunnel from your own laptop (quick demo; **check your org's policy first**)
+A tunnel gives your laptop a temporary public `https://` address. Many organizations forbid tunnels, so ask before you use one.
+1. Start the server in HTTP mode, with a long random secret:
+   ```bash
+   cd ~/quick-demo
+   DASH_KEY=change-me-to-a-long-random-string python3 mcp_server.py --http
+   ```
+   It prints `MCP endpoint: http://localhost:8000/mcp`. Leave this window open.
+2. In a **second** terminal, start a tunnel. Cloudflare's is free and needs no account. Install it with `brew install cloudflared` on Mac, or download it from Cloudflare's site.
+   ```bash
+   cloudflared tunnel --url http://localhost:8000
+   ```
+   It prints a line like `https://random-words.trycloudflare.com`.
+   - **Your MCP server endpoint** = `https://random-words.trycloudflare.com/mcp`
+   - **Your dashboard** = `https://random-words.trycloudflare.com/?key=<your DASH_KEY>`
+3. Both windows must stay open. The URL changes every time you restart `cloudflared`.
+
+### Option B3: Host it on AWS yourself
+If you do get an AWS account, follow **README Part B** (Lambda + AgentCore Gateway). It uses Cognito service authentication instead of an API key.
+
+### Create the cloud connector in Quick (for B1 or B2)
+1. Choose **"Customize"**, then the **"Connectors"** tab, then **"Create"**, then **"Cloud connector"**, then **"Model Context Protocol (MCP)"**.
+2. On the **"Create Integration"** page, fill in:
+   - **"Name":** `Dashboard Tools`
+   - **"MCP server endpoint":** your `https://…/mcp` URL
    - **"Connection type":** **"Public network"**
    - **"Auth server connection type":** **"Public network"**
-5. Choose **"Next"**.
-6. On the authentication step, pick **service authentication** (service-to-service), then fill in:
-   - **"Client ID"**
-   - **"Client Secret"**
-   - **"Token URL"**
-7. Choose **"Create and continue"**.
-8. **Review integration:** Quick connects and lists the tools it found as **actions**. You should see 5 of them (they may have a `tools___` prefix):
-   `load_csv`, `add_row`, `set_filter`, `set_grouping`, `get_dashboard`
-   Turn all 5 on. Choose **"Next"**.
-9. Sharing: skip it for now. You'll share in Phase 6.
-10. **Quick test:** open the connector's details page. In the **Actions** section, use **"Test action APIs"** to run `get_dashboard` with no inputs.
-   ✅ You get JSON containing `"view": {"rows": 8, …}`. The connector works.
+   - Choose **"Next"**.
+3. Authentication: choose **custom header** authentication.
+   - Header name: `X-API-Key`
+   - Header value: your `DASH_KEY`
+   - Choose **"Create and continue"**.
+   - *(Using B3/AWS instead? Choose service authentication and enter the Cognito **"Client ID"**, **"Client Secret"** and **"Token URL"**.)*
+4. **Review integration:** you should see 5 actions: `load_csv`, `add_row`, `set_filter`, `set_grouping`, `get_dashboard`. Turn them on and choose **"Next"**.
+5. Test: open the connector's details page. Under **Actions**, use **"Test action APIs"** to run `get_dashboard`.
+   ✅ You get JSON with `"view"` in it. The server window also prints `tool get_dashboard -> ok`.
 
-> Later edits: if you change `tools.json` in the gateway, open the connector details page and choose **"Sync"**. Newly found tools arrive **disabled**, so turn them on.
+> **If you change `tools.json` later:** for a cloud connector, choose **"Sync"** on its details page. For a local connector, turn its toggle off and on again.
 
 ---
 
@@ -255,12 +334,12 @@ Sharing an agent does **not** share its connector or space. If you skip one, tea
 
 | # | What | Where | Role |
 |---|---|---|---|
-| 1 | Connector `Dashboard Tools` | **"Customize"** → **"Connectors"** → ⋮ → **"Share"** | (use) |
+| 1 | Connector `Dashboard Tools` (**cloud only**; a local connector can't be shared) | **"Customize"** → **"Connectors"** → ⋮ → **"Share"** | (use) |
 | 2 | The 4 specialist agents | **"Customize"** → **"Agents"** → agent menu → **"Share"** | **"Viewer"** |
 | 3 | `Dashboard Assistant` | same | **"Viewer"** |
 | 4 | Flow `Refresh sales dashboard` | **"Customize"** → **"Flows"** → **"Share"** | **"Viewer"** |
 | 5 | Space `Sales dashboard demo` | open the space → **"Share"** (top right) → **"Share space"** | **"Viewer"** |
-| 6 | Dashboard link | paste into Slack or email | (has the `?key=`) |
+| 6 | Dashboard link | paste into Slack or email (Path B only; `localhost` works only on your laptop) | (has the `?key=`) |
 
 **What teammates do:** **"Customize"** → **"Agents"** → **"Browse all"** → **Dashboard Assistant** → **"Install"**. Then they chat with it. Flows install the same way from **"Customize"** → **"Discover"**.
 
@@ -270,6 +349,8 @@ Sharing an agent does **not** share its connector or space. If you skip one, tea
 
 | You see | Do |
 |---|---|
+| Local connector shows an error or no tools | Run `python3 test_local.py` in the folder. Use **full** paths for Command and Arguments. Raise **"Timeout (seconds)"** to 60. |
+| `localhost:8000` doesn't open | The desktop app starts the server only when the connector is on. Toggle it off and on. If port 8000 is taken, set env var `DASH_PORT=8001` on the connector and open `localhost:8001`. |
 | No actions after creating the connector | Check the endpoint ends in `/mcp` and the Token URL ends in `/oauth2/token`. Then choose **"Sync"** on the connector page. |
 | Agent answers without calling a tool | Remove other connectors and web search from that agent. Make the instructions say "Always call …". |
 | `A mentioned agent wasn't added` | Publish the specialist first, then type the `@` reference again in the orchestrator. |
