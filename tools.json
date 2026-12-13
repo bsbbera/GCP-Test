@@ -1,49 +1,49 @@
 [
   {
     "name": "load_csv",
-    "description": "Loader. Parse CSV text, store it, return run_id, columns, numeric_columns, row_count. Always the first call.",
+    "description": "DATA agent. Replace the dashboard data with this CSV (header row required). Resets filter and grouping. Returns the full dashboard state.",
     "inputSchema": {
       "type": "object",
-      "properties": { "csv_text": { "type": "string", "description": "Full CSV text including header row" } },
+      "properties": { "csv_text": { "type": "string", "description": "Full CSV text, header row first, passed unchanged" } },
       "required": ["csv_text"]
     }
   },
   {
-    "name": "filter_rows",
-    "description": "Filter. Keep rows where numeric column >= min_value. Needs run_id from load_csv.",
+    "name": "add_row",
+    "description": "DATA agent. Append one row. Values comma-separated in the dashboard's column order (see columns from get_dashboard), e.g. 'North,Tea,5,4.5'.",
+    "inputSchema": {
+      "type": "object",
+      "properties": { "csv_line": { "type": "string", "description": "One CSV line, values in column order" } },
+      "required": ["csv_line"]
+    }
+  },
+  {
+    "name": "set_filter",
+    "description": "FILTER agent. Keep only rows where a numeric column >= min_value. Use min_value 0 to clear.",
     "inputSchema": {
       "type": "object",
       "properties": {
-        "run_id": { "type": "string" },
-        "column": { "type": "string", "description": "Numeric column, e.g. units" },
+        "column": { "type": "string", "description": "A numeric column, e.g. units" },
         "min_value": { "type": "number" }
       },
-      "required": ["run_id", "column", "min_value"]
+      "required": ["column", "min_value"]
     }
   },
   {
-    "name": "group_sum",
-    "description": "Grouper. Sum a numeric metric per group over the FILTERED rows. Needs load_csv and filter_rows done for this run_id.",
+    "name": "set_grouping",
+    "description": "GROUPING agent. Change what the charts group by and which numeric metric they sum. Works on the filtered rows.",
     "inputSchema": {
       "type": "object",
       "properties": {
-        "run_id": { "type": "string" },
-        "group_by": { "type": "string", "description": "Column to group by, e.g. region or product" },
-        "metric": { "type": "string", "description": "Numeric column to sum, e.g. units" }
+        "group_by": { "type": "string", "description": "Any column, e.g. region or product" },
+        "metric": { "type": "string", "description": "Optional numeric column to sum, e.g. units" }
       },
-      "required": ["run_id", "group_by", "metric"]
+      "required": ["group_by"]
     }
   },
   {
-    "name": "render_report",
-    "description": "Renderer. Build the D3 HTML report from loader + filter + grouper results. Returns report_url and a markdown table.",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "run_id": { "type": "string" },
-        "title": { "type": "string" }
-      },
-      "required": ["run_id"]
-    }
+    "name": "get_dashboard",
+    "description": "REPORTER agent. Read the current dashboard: columns, filter, grouping, computed totals per group, recent activity, and dashboard_url. Read-only.",
+    "inputSchema": { "type": "object", "properties": {} }
   }
 ]

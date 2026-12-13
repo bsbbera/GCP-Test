@@ -1,187 +1,203 @@
-# Amazon Quick: tiny multi-agent demo (CSV → group by → D3 report)
+# Amazon Quick: tiny end-to-end multi-agent dashboard
 
-This demo shows four agents in Amazon Quick, each calling one deterministic Python tool. The input comes from a front-end form: a CSV file, a group-by column and a minimum value. The output is a rendered D3 page. A chat agent can then re-run any tool from chat.
+A live sales dashboard (bar chart, pie chart, KPIs, data table, activity feed) that you can change from **two sides**:
 
-**The rule this demo shows:** the LLM only passes small parameters (`run_id`, column names, numbers). Python does every calculation. Data moves between agents through S3, not through the LLM.
+- **Front end:** pick a group-by, set a filter, add a row, or upload a CSV in the dashboard.
+- **Chat in Amazon Quick:** type for example *"group by product and only keep units ≥ 10"*. A Quick agent calls a tool, and the open dashboard redraws within 2 seconds.
 
-## Files
-
-| File | What it is |
-|---|---|
-| `lambda_function.py` | The 4 tools (about 10 lines each) plus the Lambda entry point. Paste it into the Lambda console. |
-| `tools.json` | Tool schemas. Paste them into AgentCore Gateway. |
-| `sales.csv` | 10-row sample input. |
-| `test_local.py` | Runs all 4 tools on your laptop without AWS and writes the report. |
-
-## How the agents depend on each other (not a straight line)
+Both sides call **the same 5 Python tools** in one Lambda. The tools do all the computing. The LLM only decides *which* tool to call and with which small arguments. The activity feed shows who made each change (`dashboard` or `Quick agent`).
 
 ```mermaid
 flowchart LR
-  F[/Flow form: CSV file, group_by, min_units/] --> L
-  L[Loader agent<br/>load_csv] -->|run_id + schema| FI[Filter agent<br/>filter_rows]
-  L -->|schema: valid columns?| G[Grouper agent<br/>group_sum]
-  FI -->|filtered rows| G
-  L -->|row count| R[Renderer agent<br/>render_report]
-  FI -->|kept / dropped| R
-  G -->|groups| R
-  R --> OUT[/D3 report URL + markdown table/]
-  C[Chat agent<br/>all 4 tools] -. re-run by run_id .-> FI & G & R
+  subgraph Quick["Amazon Quick"]
+    CH[Chat: Dashboard Assistant] -->|delegates| DA[Data agent]
+    CH --> FA[Filter agent]
+    CH --> GA[Grouping agent]
+    CH --> RA[Reporter agent]
+    FL[/Flow form: CSV + group_by + min/] --> DA
+  end
+  DA & FA & GA & RA -->|MCP| GW[AgentCore Gateway]
+  GW --> L[Lambda: 5 Python tools]
+  UI[Dashboard in browser<br/>bar + pie + controls] -->|Function URL<br/>POST /tool, GET /state every 2s| L
+  L <--> S3[(S3: state.json)]
 ```
 
-- The **Filter** agent needs the **Loader's** schema. It refuses a non-numeric column.
-- The **Grouper** needs **both** the Loader (column check) and the Filter (it reads the filtered rows). Calling it before Filter returns `call filter_rows first`.
-- The **Renderer** fans in from all three.
-- The **Chat** agent can jump back into the middle. For example, "same run, group by product" re-calls only Grouper and Renderer.
+**How the agents depend on each other** (not a straight line):
+
+| Agent | Tool(s) | Depends on |
+|---|---|---|
+| Data | `load_csv`, `add_row` | Nothing. It defines the columns. `add_row` is checked against them. |
+| Filter | `set_filter` | Data's schema: the column must be numeric. |
+| Grouping | `set_grouping` | Data's schema (valid column) **and** Filter's output (it groups only the kept rows). |
+| Reporter | `get_dashboard` | Everything above. Read-only. Answers questions with computed numbers. |
+| Dashboard Assistant (chat) | all | Decides which specialist to use. |
+
+## Files
+
+| File | What |
+|---|---|
+| `lambda_function.py` | The 5 tools, the filter → group pipeline, and two entry doors (Gateway for agents, Function URL for the dashboard). |
+| `dashboard.html` | The front end: D3 bar and pie charts, controls, add-row form, CSV upload, activity feed. It polls every 2 seconds. |
+| `tools.json` | Tool schemas you paste into AgentCore Gateway. |
+| `sales.csv` | A second dataset to upload (it adds a `channel` column). The app starts with built-in sample data. |
+| `test_local.py` | Runs the whole app on your laptop without AWS: self-checks, a local dashboard, and a fake "agent" call. |
 
 ---
 
-# Step-by-step build (about 45 minutes)
-
-> **About the labels:** Quick's UI changes often. The labels below come from the AWS docs as of Dec 2026. Where I could not confirm a label, the step is marked *(label may differ)*. Use one AWS region for everything, for example **us-east-1**, and make sure it is the region where your Quick account lives.
-
-## Step 0 — Try it locally (2 min, optional)
+# Part A: See it working on your laptop (5 min, no AWS)
 
 ```bash
 python3 test_local.py
 ```
-Expected output: `all checks passed` followed by a `file://…/report.html` path. Open that path in a browser to see the report you will get from Quick.
+Expected output: `all checks passed`.
 
-## Step 1 — S3 bucket (stores each run's data and the report)
+```bash
+python3 test_local.py serve
+```
+Open http://localhost:8000/?key=demo. Change **Group by**, click **Apply filter**, add a row, and upload `sales.csv`.
 
-1. Open the AWS Console and go to **S3**, then **Create bucket**.
-2. Set **Bucket name** to `quick-demo-<yourname>-123`. It must be globally unique.
-3. Leave **Block all public access** ON. The report is shared through a presigned link, so the bucket stays private.
-4. Click **Create bucket**.
+While that page is open, run this in a second terminal. It pretends to be a Quick agent:
+```bash
+python3 test_local.py agent set_grouping group_by=product
+```
+Within 2 seconds the dashboard redraws, and the activity feed shows a yellow **Quick agent** tag. That is exactly what will happen with real Quick chat.
 
-## Step 2 — Lambda function (the 4 tools)
+---
 
+# Part B: Build it in AWS + Amazon Quick (about 60 min)
+
+> **About the labels:** Quick's UI changes often. Labels come from the AWS docs as of Dec 2026. A step marked *(label may differ)* is one I could not confirm. Use **one region** for everything: the region of your Quick account, for example us-east-1.
+
+## Step 1: S3 bucket (stores the dashboard state)
+1. Go to **S3**, then **Create bucket**.
+2. **Bucket name:** `quick-demo-<yourname>-123`. Keep **Block all public access** ON.
+3. Click **Create bucket**.
+
+## Step 2: Lambda (the 5 tools + the dashboard page)
 1. Go to **Lambda**, then **Create function**, then **Author from scratch**.
    - **Function name:** `quick-demo-tools`
    - **Runtime:** Python 3.12 (or newer)
    - Click **Create function**.
-2. In the **Code** tab, open `lambda_function.py`, delete its contents and paste in this repo's `lambda_function.py`. Click **Deploy**.
+2. **Code** tab:
+   - Replace `lambda_function.py` with this repo's file.
+   - In the file explorer, choose **New file**, name it `dashboard.html` and paste this repo's file into it.
+   - Click **Deploy**.
 3. Go to **Configuration**, then **General configuration**, then **Edit**. Set **Timeout** to `15 sec` and click **Save**.
-4. Go to **Configuration**, then **Environment variables**, then **Edit**, then **Add environment variable**. Set key `BUCKET` to your bucket name and click **Save**.
-5. Go to **Configuration**, then **Permissions**, and click the **Role name** link. In IAM, choose **Add permissions**, then **Create inline policy**, then **JSON**. Paste the policy below with your bucket name, click **Next**, name it `quick-demo-s3`, then click **Create policy**.
+4. Go to **Configuration**, then **Permissions**, and click the **Role name**. In IAM, choose **Add permissions**, then **Create inline policy**, then **JSON**. Paste the policy below, click **Next**, name it `quick-demo-s3` and click **Create policy**.
+   ```json
+   {"Version":"2012-10-17","Statement":[
+     {"Effect":"Allow","Action":["s3:GetObject","s3:PutObject"],
+      "Resource":"arn:aws:s3:::YOUR-BUCKET-NAME/dashboard/*"},
+     {"Effect":"Allow","Action":"s3:ListBucket",
+      "Resource":"arn:aws:s3:::YOUR-BUCKET-NAME"}]}
+   ```
+   (`ListBucket` lets the first run see "no state yet" instead of `AccessDenied`.)
 
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [{
-    "Effect": "Allow",
-    "Action": ["s3:GetObject", "s3:PutObject"],
-    "Resource": "arn:aws:s3:::YOUR-BUCKET-NAME/*"
-  }]
-}
-```
+## Step 3: Function URL (the dashboard's public address)
+1. In the Lambda, go to **Configuration**, then **Function URL**, then **Create function URL**.
+2. **Auth type:** `NONE`. Click **Save**. The `?key=` secret below protects it instead.
+3. Copy the **Function URL**, for example `https://abc123.lambda-url.us-east-1.on.aws/`.
+4. Go to **Configuration**, then **Environment variables**, then **Edit**, and add three variables:
+   - `BUCKET` = your bucket name
+   - `DASH_KEY` = any random string, for example `k7Qp2xZ9`
+   - `DASHBOARD_URL` = `<Function URL>?key=<DASH_KEY>`
 
-> Don't use the Lambda console **Test** button. The function reads the tool name from the gateway's context, so a console test returns an error. Test from Step 5 instead.
+   Click **Save**.
+5. Open `DASHBOARD_URL` in your browser. You should see the dashboard with sample data. Try the controls.
 
-## Step 3 — AgentCore Gateway (turns the Lambda into an MCP server Quick can call)
+   **This is your front end.** Share the link with anyone who should see the dashboard.
 
+## Step 4: AgentCore Gateway (makes the tools callable by Quick agents over MCP)
 1. Open the **Amazon Bedrock AgentCore** console. Under **Resources** choose **Gateways**, then **Create gateway**.
-2. **Gateway details:** keep the generated name, or use `quick-demo-gateway`.
-3. **Inbound Auth configurations:** choose **Quick create configurations with Cognito**.
-4. **Permissions:** choose **Use an IAM service role**, then **Create and use a new service role**.
-5. **Target** section:
-   - **Target name:** `tools`. Use exactly this name; the Lambda strips the `tools___` prefix from tool names.
-   - **Target type:** Lambda *(label may differ)*. Pick the `quick-demo-tools` function ARN.
-   - **Tool schema:** choose inline / define inline *(label may differ)* and paste the whole of `tools.json`.
-   - **Outbound Auth configurations:** keep the default (IAM role of the gateway).
-6. Click **Create gateway**.
-7. Open the gateway and copy its **Gateway URL / endpoint**. It ends in `/mcp`. Save it in a notepad as **MCP_URL**.
+2. **Inbound Auth configurations:** choose **Quick create configurations with Cognito**.
+3. **Permissions:** choose **Use an IAM service role**, then **Create and use a new service role**.
+4. **Target** section:
+   - **Target name:** `tools`
+   - **Target type:** Lambda *(label may differ)*. Select `quick-demo-tools`.
+   - **Tool schema:** inline *(label may differ)*. Paste all of `tools.json`.
+   - Keep the default **Outbound Auth**.
+5. Click **Create gateway**. Open the gateway and copy its **Gateway URL** (it ends in `/mcp`). This is your **MCP_URL**.
 
-> If Quick later shows an invoke-permission error, open the gateway's service role in IAM and make sure it allows `lambda:InvokeFunction` on `quick-demo-tools`.
-
-## Step 4 — Get the Cognito credentials Quick will use
-
-The quick-create in Step 3 made a Cognito user pool for you. *(The exact console path may differ.)*
-
-1. Open the **Cognito** console, then **User pools**, and pick the pool AgentCore just created (its name contains your gateway name or "agentcore").
+## Step 5: Cognito credentials for Quick *(console path may differ)*
+1. Go to **Cognito**, then **User pools**, and open the pool AgentCore just created.
 2. Go to **App integration**, then **App clients**, and open the client. Copy the **Client ID** and **Client secret**.
-3. Open **Domain** (under App integration or Branding) and copy the domain, for example `https://xxxx.auth.us-east-1.amazoncognito.com`.
-   Your **Token URL** is that domain followed by `/oauth2/token`.
+3. Under **Domain**, copy the domain. Your **Token URL** is `https://<domain>/oauth2/token`.
 
-You now have four values: **MCP_URL**, **Client ID**, **Client secret** and **Token URL**.
-
-## Step 5 — Connect the tools to Quick
-
-1. In Amazon Quick, go to **Customize**, then the **Connectors** tab, then **Create**, then **Cloud connector**, then choose **Model Context Protocol (MCP)**.
+## Step 6: Connect the tools to Quick
+1. In Quick, go to **Customize**, then **Connectors**, then **Create**, then **Cloud connector**, then **Model Context Protocol (MCP)**.
 2. Fill in the form:
-   - **Name:** `Demo Tools`
+   - **Name:** `Dashboard Tools`
    - **MCP server endpoint:** MCP_URL
    - **Connection type:** Public network
    - Click **Next**.
-3. Auth method: **Service authentication (Service-to-Service)**. Fill in **Client ID**, **Client Secret** and **Token URL**, then click **Create and continue**.
-4. Review the tool list. You should see `load_csv`, `filter_rows`, `group_sum` and `render_report`, possibly with a `tools___` prefix. Turn all 4 on and click **Next**.
+3. Choose **Service authentication**. Fill in **Client ID**, **Client Secret** and **Token URL**, then click **Create and continue**.
+4. Turn on all 5 tools and click **Next**.
 
-**Smoke test:** open Quick chat, attach the `Demo Tools` connector, paste the contents of `sales.csv` and type: *"call load_csv with this CSV"*. You should get back a `run_id` and `row_count: 10`.
-
-## Step 6 — Create the 4 agents (each allowed only ONE tool)
-
-For each agent below:
-1. Go to **Customize**, then the **Agents** tab, then **Create**, then **From chat**, and type "skip". Or open the editor directly.
-2. **Instructions** tab: fill in **Name**, **Description** and **Instructions** from the table below.
-3. **Capabilities** tab: turn **Web search** OFF. Under **Connectors**, choose `Demo Tools` and enable **only the one tool** listed for that agent.
+## Step 7: Create the 4 specialist agents
+For each agent:
+1. Go to **Customize**, then **Agents**, then **Create**.
+2. **Instructions** tab: paste the agent's text from the table below.
+3. **Capabilities** tab: turn **Web search** off. Under **Connectors**, choose `Dashboard Tools` and enable **only** the tools listed for that agent.
 4. Click **Publish**.
 
-| Agent | Tool | Instructions (paste) |
+| Name | Tools | Instructions |
 |---|---|---|
-| **Loader** | `load_csv` | You load data. Call `load_csv` with the exact CSV text you are given, unchanged. Never summarize or compute anything yourself. Reply with the tool's JSON only. |
-| **Filter** | `filter_rows` | You filter data. Call `filter_rows` with the run_id, column and min_value you are given. If the tool returns an error, reply with the error. Never compute anything yourself. Reply with the tool's JSON only. |
-| **Grouper** | `group_sum` | You group data. Call `group_sum` with the run_id, group_by and metric you are given. Never add, sort or round numbers yourself. Reply with the tool's JSON only. |
-| **Renderer** | `render_report` | You publish the report. Call `render_report` with the run_id and title. Reply with the `report_url` as a clickable link, then the `markdown` table exactly as returned. |
+| **Data agent** | `load_csv`, `add_row` | You manage the dashboard's data. To replace data, call load_csv with the CSV text exactly as given. To add a row, call add_row with values comma-separated in the column order the tool reports. Never compute numbers yourself. Reply with what changed and the dashboard_url. |
+| **Filter agent** | `set_filter` | You set the dashboard filter. Call set_filter(column, min_value). "Remove the filter" means min_value 0. If the tool returns an error, show it. Never compute numbers yourself. Reply with the new kept count and the dashboard_url. |
+| **Grouping agent** | `set_grouping` | You change what the dashboard groups by. Call set_grouping(group_by, metric). Never compute numbers yourself. Reply with the groups exactly as returned and the dashboard_url. |
+| **Reporter agent** | `get_dashboard` | You answer questions about the dashboard. Always call get_dashboard first and use ONLY numbers it returns: never add, average or estimate yourself. Quote values exactly and finish with the dashboard_url. |
 
-Then create a fifth agent for chat:
+## Step 8: Create the chat agent (the one you talk to)
+1. Go to **Customize**, then **Agents**, then **Create**, and name it **Dashboard Assistant**.
+2. **Instructions:**
+   ```
+   You control a live sales dashboard. You never calculate anything yourself.
+   Route each request to the right specialist:
+   - new data / add a row        -> @Data agent
+   - "only units >= N" / filters -> @Filter agent
+   - "group by X" / "show by X"  -> @Grouping agent
+   - questions about the numbers -> @Reporter agent
+   A request can need several specialists; call them in this order: Data, Filter, Grouping, Reporter.
+   Always end with the dashboard link.
+   ```
+   Type `@` and pick each agent so the names become real references *(label may differ)*.
+3. **Capabilities:** if your Quick version does not let an agent hand work to other agents, give this agent all 5 `Dashboard Tools` instead. It will still work, just as a single agent.
+4. Click **Publish**.
 
-| Agent | Tools | Instructions |
-|---|---|---|
-| **Sales Chat** | all 4 | You answer questions about a sales CSV using ONLY the Demo Tools. Never calculate numbers yourself. Order of calls: load_csv → filter_rows → group_sum → render_report. If the user gives a run_id, reuse it and only re-run the steps that change (e.g. new group_by → group_sum then render_report). Always end with the report link. |
+## Step 9 (optional): A Flow as a second front end
+This gives teammates a form and a **Run** button inside Quick.
+1. Go to **Customize**, then **Flows**, then **Create**.
+2. **Inputs:**
+   - `sales_file` (file)
+   - `group_by` (text, default `region`)
+   - `min_units` (number, default `0`)
+3. **Agent steps.** For each step, set **Capabilities** to **Specific items** and pick that agent. Type `@` to insert inputs.
+   1. **Data agent:** "Load this CSV: @sales_file"
+   2. **Parallel** (flow logic) with two branches:
+      - **Filter agent:** "column units, min_value @min_units"
+      - **Grouping agent:** "group_by @group_by, metric units"
+   3. **Reporter agent:** "Summarise the dashboard and give the link"
+4. Click **Publish**, then **Share**, then pick **Viewer**.
 
-## Step 7 — Build the Flow (the front-end form plus multi-agent run)
-
-1. Go to **Customize**, then the **Flows** tab, then **Create**.
-2. **Inputs** (these become the form the user fills in):
-   - `sales_file`: type **file**, required
-   - `group_by`: type **text**, default `region`
-   - `min_units`: type **number**, default `5`
-3. Add the steps. They are **Agent steps**. In each step, set **Capabilities** to **Specific items** and pick only that step's agent. Type `@` in a prompt to insert an input or the output of an earlier step *(the reference syntax may look like `@{step_id}`)*.
-
-   | # | Step name | Agent | Prompt |
-   |---|---|---|---|
-   | 1 | Load | Loader | Load this CSV: @sales_file |
-   | 2 | Filter | Filter | run_id from @Load. column = `units`, min_value = @min_units |
-   | 3 | Check | **Condition** (flow logic) | If @Filter says `kept` is 0, go to step 5 with title "No rows matched". Otherwise continue. |
-   | 4 | Group | Grouper | run_id from @Load, group_by = @group_by, metric = `units` |
-   | 5 | Render | Renderer | run_id from @Load, title = "Units by @group_by (units ≥ @min_units)" |
-
-   The Group step reads from **both** Load (run_id and schema) and Filter (filtered rows): that is the interdependency. The Condition step lets the flow skip an agent.
-4. *(Optional)* **Validations** on the Group step: add the rule "output contains `groups`" and set **Max retries** to 1.
-5. **Outputs:** add one output, `report`, mapped to @Render.
-6. Click **Run**. Upload `sales.csv`, keep `region` and `5`, then click **Run**.
-   Expected result: a link to the report, plus this table: South 23, East 20, West 20, North 18.
-7. Click **Publish**, then **Share**. Add teammates as **Viewer** and click **Share**. They get the same form and **Run** button.
-
-## Step 8 — Demo script (3 minutes)
-
-1. **Flow:** upload the CSV, choose group_by `region` and min_units `5`, and click Run. Show each agent step light up, then open the D3 link.
-2. **Determinism:** run again with the same inputs. You get the same numbers, and a new run_id.
-3. **Error handling:** run with group_by `colour`. The Grouper returns `'colour' not a column`, which is a Python error, not an LLM guess.
-4. **Chat:** open **Sales Chat** and say: "run_id <id>, now group by product". Only Grouper and Renderer re-run.
-5. **Proof:** open the S3 bucket and go to `runs/<run_id>/`. You'll see `meta.json`, `filtered.json`, `groups.json` and `report.html`: one file per agent's work.
+## Step 10: Demo script (5 min)
+1. Open the dashboard link on one side of the screen and Quick chat (**Dashboard Assistant**) on the other.
+2. **Chat:** "Group by product." The Grouping agent runs, the charts animate, and the feed shows **Quick agent**.
+3. **Chat:** "Only keep rows with at least 10 units, then tell me the top product." The Filter agent runs, then the Reporter. The answer quotes Python's numbers.
+4. **Dashboard:** add the row `North, Cocoa, 40, 5`. Then **chat:** "Which product is top now?" The Reporter sees the row you added in the UI.
+5. **Dashboard:** upload `sales.csv`. A new `channel` column appears. **Chat:** "group by channel".
+6. **Error path:** in chat, "group by colour". You get a Python validation error listing the valid columns.
 
 ## Troubleshooting
-
 | Symptom | Fix |
 |---|---|
-| Quick lists no tools | Check the gateway target status, then open the connector page in Quick and click **Sync**. |
-| `KeyError: 'bedrockAgentCoreToolName'` | You used the Lambda Test button. Test through Quick instead. |
-| `AccessDenied` on S3 | Check the Step 2.5 policy: the bucket name must match exactly and end with `/*`. |
-| Report link expired | Presigned links last about 1 hour. Re-run `render_report`, or use CloudFront for a permanent link. |
-| LLM "summarized" the CSV in Load | Keep the CSV small, or tighten the Loader instruction: "pass the text unchanged". This is the only step where data passes through the LLM. |
-| Task timed out | Raise the Lambda timeout (Step 2.3). |
+| Dashboard says `wrong or missing ?key=` | Open the link with `?key=<DASH_KEY>` on the end. |
+| AWS returns `{"Message":"Forbidden"}` on the Function URL | The Function URL's resource-based policy is missing. Re-create the URL with auth `NONE` and let the console add the permission. |
+| Dashboard shows `offline: …` | Check the Lambda's CloudWatch logs. Most often it is S3 `AccessDenied`: the Step 2.4 policy bucket name doesn't match. |
+| Quick shows no tools | Check the gateway target is ready, then click **Sync** on the connector page. |
+| Chat answers without calling a tool | Tighten the agent's instructions ("always call…"), and make sure only `Dashboard Tools` is enabled. |
+| `KeyError: 'requestContext'` in Lambda logs | You used the Lambda console **Test** button. Use the dashboard or Quick instead. |
 
-## What was skipped on purpose
-- **CloudFront and permanent links:** add them if the report must live longer than about an hour.
-- **Quick Sight dashboard:** for a native dashboard, point a Quick Sight dataset at `runs/*/groups.json` in S3.
-- **Quick Flows "Deterministic steps" (code steps):** these could replace Lambda for pure-Python logic, but their docs were not reachable when this was written, so this demo uses Lambda tools.
+## Deliberately left out
+- **Single shared dashboard:** everyone sees one state and the last write wins. Add a `dashboard_id` and DynamoDB if you need one per user.
+- **Polling, not push:** the page polls every 2 seconds. Switch to WebSockets only if 2 seconds feels slow.
+- **Quick Sight:** not used. The D3 page is the dashboard. If you need Quick Sight, point a dataset at the state in S3.

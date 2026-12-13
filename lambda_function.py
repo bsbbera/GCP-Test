@@ -1,44 +1,67 @@
-"""Deterministic tools for the Amazon Quick multi-agent demo.
+"""Backend for the Amazon Quick multi-agent dashboard demo.
 
-One Lambda, four tools. Each Quick agent is allowed to call exactly one tool.
-The LLM only passes small parameters (run_id, column names, numbers);
-all data moves through S3, never through the LLM.
+ONE Lambda, TWO doors, SAME tools, SAME state:
 
-    load_csv      -> Loader agent    (writes  runs/<id>/meta.json, rows.json)
-    filter_rows   -> Filter agent    (needs   meta + rows        -> filtered.json)
-    group_sum     -> Grouper agent   (needs   meta + filtered    -> groups.json)
-    render_report -> Renderer agent  (needs   meta + filtered + groups -> report.html)
+  door 1: Quick agents  -> AgentCore Gateway (MCP) -> lambda_handler -> run_tool(...)
+  door 2: Dashboard UI  -> Lambda Function URL     -> lambda_handler -> run_tool(...)
+
+Whoever changes something (a chat agent or a click in the dashboard), the state in S3
+changes and the dashboard (polling every 2 s) redraws. Every number is computed here
+in Python; the LLM only chooses which tool to call and with which small arguments.
+
+Tools and the agent that owns each one:
+  load_csv, add_row  -> Data agent      (defines the schema everything else validates against)
+  set_filter         -> Filter agent    (needs the Data agent's schema)
+  set_grouping       -> Grouping agent  (needs the schema; groups the Filter agent's output)
+  get_dashboard      -> Reporter agent  (reads everything, read-only)
 """
-import csv, html, io, json, os, uuid
+import base64, csv, hmac, io, json, os, time
 
-BUCKET = os.environ.get("BUCKET")  # ponytail: unset = local folder, used by test_local.py
+BUCKET = os.environ.get("BUCKET")            # ponytail: unset = local folder (test_local.py)
 LOCAL_DIR = os.environ.get("LOCAL_DIR", "/tmp/quick-demo")
+DASH_KEY = os.environ.get("DASH_KEY", "")    # shared secret in the dashboard link (?key=...)
+DASHBOARD_URL = os.environ.get("DASHBOARD_URL", "")
+STATE_KEY = "dashboard/state.json"
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+SAMPLE = """region,product,units,price
+North,Tea,12,4.5
+North,Coffee,3,6.0
+South,Tea,8,4.5
+South,Juice,15,3.0
+East,Coffee,20,6.0
+East,Tea,2,4.5
+West,Juice,9,3.0
+West,Coffee,11,6.0"""
 
 
-# ---------- storage (S3 in Lambda, local folder in tests) ----------
+# ---------------- state: one JSON file (S3 in AWS, local file in tests) ----------------
 def _s3():
     import boto3
     return boto3.client("s3")
 
 
-def _put(run_id, name, body, ctype="application/json"):
-    key = f"runs/{run_id}/{name}"
-    if BUCKET:
-        _s3().put_object(Bucket=BUCKET, Key=key, Body=body.encode(), ContentType=ctype)
-    else:
-        os.makedirs(os.path.dirname(f"{LOCAL_DIR}/{key}"), exist_ok=True)
-        open(f"{LOCAL_DIR}/{key}", "w").write(body)
-    return key
-
-
-def _get(run_id, name, missing_hint):
-    key = f"runs/{run_id}/{name}"
+def _load():
     try:
         if BUCKET:
-            return json.loads(_s3().get_object(Bucket=BUCKET, Key=key)["Body"].read())
-        return json.load(open(f"{LOCAL_DIR}/{key}"))
-    except Exception:
-        raise ValueError(f"{name} not found for run {run_id}: {missing_hint}")
+            return json.loads(_s3().get_object(Bucket=BUCKET, Key=STATE_KEY)["Body"].read())
+        return json.load(open(f"{LOCAL_DIR}/state.json"))
+    except FileNotFoundError:
+        return None
+    except Exception as e:
+        if getattr(e, "response", {}).get("Error", {}).get("Code") == "NoSuchKey":
+            return None  # first run in AWS
+        raise
+
+
+def _save(st):
+    # ponytail: last write wins; fine for a demo, use DynamoDB + version check for many users
+    body = json.dumps(st)
+    if BUCKET:
+        _s3().put_object(Bucket=BUCKET, Key=STATE_KEY, Body=body.encode(), ContentType="application/json")
+    else:
+        os.makedirs(LOCAL_DIR, exist_ok=True)
+        open(f"{LOCAL_DIR}/state.json", "w").write(body)
 
 
 def _num(v):
@@ -48,103 +71,123 @@ def _num(v):
         return None
 
 
-# ---------- Tool 1: Loader agent ----------
-def load_csv(csv_text):
+def _need(st, col, numeric=False):
+    allowed = st["numeric"] if numeric else st["columns"]
+    if col not in allowed:
+        raise ValueError(f"'{col}' is not a {'numeric ' if numeric else ''}column. Choose one of {allowed}")
+
+
+# ---------------- Data agent ----------------
+def load_csv(st, csv_text):
     rows = list(csv.DictReader(io.StringIO(csv_text.strip())))
     if not rows:
         raise ValueError("CSV has no data rows")
     cols = list(rows[0].keys())
     numeric = [c for c in cols if all(_num(r[c]) is not None for r in rows)]
-    run_id = uuid.uuid4().hex[:8]
-    meta = {"run_id": run_id, "columns": cols, "numeric_columns": numeric, "row_count": len(rows)}
-    _put(run_id, "meta.json", json.dumps(meta))
-    _put(run_id, "rows.json", json.dumps(rows))
-    return meta
+    if not numeric:
+        raise ValueError("CSV needs at least one numeric column")
+    text = [c for c in cols if c not in numeric] or cols
+    st.update(columns=cols, numeric=numeric, rows=rows,
+              filter={"column": numeric[0], "min": 0.0},
+              group={"by": text[0], "metric": numeric[0]})
+    return f"loaded {len(rows)} rows, columns {cols}"
 
 
-# ---------- Tool 2: Filter agent (depends on Loader) ----------
-def filter_rows(run_id, column, min_value):
-    meta = _get(run_id, "meta.json", "call load_csv first")
-    if column not in meta["numeric_columns"]:
-        raise ValueError(f"'{column}' is not numeric. Numeric columns: {meta['numeric_columns']}")
-    rows = _get(run_id, "rows.json", "call load_csv first")
-    kept = [r for r in rows if _num(r[column]) >= float(min_value)]
-    _put(run_id, "filtered.json", json.dumps({"column": column, "min_value": float(min_value), "rows": kept}))
-    return {"run_id": run_id, "kept": len(kept), "dropped": len(rows) - len(kept)}
+def add_row(st, csv_line):
+    if not st["columns"]:
+        raise ValueError("no data yet, call load_csv first")
+    values = next(csv.reader([csv_line]))
+    if len(values) != len(st["columns"]):
+        raise ValueError(f"need {len(st['columns'])} values in order {st['columns']}, got {len(values)}")
+    row = dict(zip(st["columns"], (v.strip() for v in values)))
+    bad = [c for c in st["numeric"] if _num(row[c]) is None]
+    if bad:
+        raise ValueError(f"these columns must be numbers: {bad}")
+    st["rows"].append(row)
+    return "added " + ", ".join(f"{k}={v}" for k, v in row.items())
 
 
-# ---------- Tool 3: Grouper agent (depends on Loader schema + Filter output) ----------
-def group_sum(run_id, group_by, metric):
-    meta = _get(run_id, "meta.json", "call load_csv first")
-    if group_by not in meta["columns"]:
-        raise ValueError(f"'{group_by}' not a column. Columns: {meta['columns']}")
-    if metric not in meta["numeric_columns"]:
-        raise ValueError(f"'{metric}' not numeric. Numeric columns: {meta['numeric_columns']}")
-    rows = _get(run_id, "filtered.json", "call filter_rows first")["rows"]
+# ---------------- Filter agent ----------------
+def set_filter(st, column, min_value):
+    _need(st, column, numeric=True)
+    st["filter"] = {"column": column, "min": float(min_value)}
+    return f"filter {column} >= {float(min_value):g}"
+
+
+# ---------------- Grouping agent ----------------
+def set_grouping(st, group_by, metric=None):
+    metric = metric or st["group"]["metric"]
+    _need(st, group_by)
+    _need(st, metric, numeric=True)
+    st["group"] = {"by": group_by, "metric": metric}
+    return f"group by {group_by}, sum of {metric}"
+
+
+# ---------------- the deterministic pipeline: filter -> group ----------------
+def _view(st):
+    f, g = st["filter"], st["group"]
+    kept = [r for r in st["rows"] if _num(r[f["column"]]) >= f["min"]]
     totals = {}
-    for r in rows:
-        totals[r[group_by]] = totals.get(r[group_by], 0) + float(r[metric])
-    groups = sorted(({"key": k, "value": round(v, 2)} for k, v in totals.items()), key=lambda g: -g["value"])
-    _put(run_id, "groups.json", json.dumps({"group_by": group_by, "metric": metric, "groups": groups}))
-    return {"run_id": run_id, "group_by": group_by, "metric": metric, "groups": groups}
+    for r in kept:
+        totals[r[g["by"]]] = totals.get(r[g["by"]], 0) + _num(r[g["metric"]])
+    groups = sorted(({"key": k, "value": round(v, 2)} for k, v in totals.items()), key=lambda x: -x["value"])
+    return {"rows": len(st["rows"]), "kept": len(kept), "total": round(sum(totals.values()), 2), "groups": groups}
 
 
-# ---------- Tool 4: Renderer agent (depends on Loader + Filter + Grouper) ----------
-PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>%(title)s</title>
-<script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
-<style>body{font:15px system-ui;margin:32px;color:#222}.cards{display:flex;gap:12px}
-.card{border:1px solid #ddd;border-radius:8px;padding:12px 16px}.card b{display:block;font-size:22px}
-rect{fill:#3b6fd8}text{font-size:13px}</style></head><body>
-<h1>%(title)s</h1>
-<div class="cards">
- <div class="card">Rows loaded<b>%(rows)s</b></div>
- <div class="card">Kept after filter (%(fcol)s &ge; %(fmin)s)<b>%(kept)s</b></div>
- <div class="card">Groups (%(gby)s)<b>%(ngroups)s</b></div>
-</div>
-<h3>Sum of %(metric)s by %(gby)s</h3><svg id="c"></svg>
-<p style="color:#888">run_id %(run_id)s &middot; every number above computed by Python, not by an LLM</p>
-<script>
-const data = %(data)s;
-const W = 640, bh = 32, L = 120, H = data.length * bh;
-const x = d3.scaleLinear().domain([0, d3.max(data, d => d.value) || 1]).range([0, W - L - 60]);
-const svg = d3.select("#c").attr("width", W).attr("height", H);
-const g = svg.selectAll("g").data(data).join("g").attr("transform", (d, i) => `translate(0,${i * bh})`);
-g.append("text").attr("x", L - 8).attr("y", bh / 2).attr("dy", ".35em").attr("text-anchor", "end").text(d => d.key);
-g.append("rect").attr("x", L).attr("y", 4).attr("height", bh - 8).attr("width", 0)
- .transition().duration(700).attr("width", d => x(d.value));
-g.append("text").attr("x", d => L + x(d.value) + 6).attr("y", bh / 2).attr("dy", ".35em").text(d => d.value);
-</script></body></html>"""
+TOOLS = {"load_csv": load_csv, "add_row": add_row, "set_filter": set_filter,
+         "set_grouping": set_grouping, "get_dashboard": None}
 
 
-def render_report(run_id, title="Sales report"):
-    meta = _get(run_id, "meta.json", "call load_csv first")
-    flt = _get(run_id, "filtered.json", "call filter_rows first")
-    grp = _get(run_id, "groups.json", "call group_sum first")
-    page = PAGE % {
-        "title": html.escape(title), "run_id": run_id, "rows": meta["row_count"],
-        "fcol": html.escape(flt["column"]), "fmin": flt["min_value"], "kept": len(flt["rows"]),
-        "gby": html.escape(grp["group_by"]), "metric": html.escape(grp["metric"]),
-        "ngroups": len(grp["groups"]),
-        "data": json.dumps(grp["groups"]).replace("</", "<\\/"),
-    }
-    key = _put(run_id, "report.html", page, "text/html")
-    if BUCKET:  # ponytail: presigned link lasts ~1h; use CloudFront if you need a permanent link
-        url = _s3().generate_presigned_url("get_object", Params={"Bucket": BUCKET, "Key": key}, ExpiresIn=3600)
-    else:
-        url = f"file://{LOCAL_DIR}/{key}"
-    table = "\n".join(f"| {g['key']} | {g['value']} |" for g in grp["groups"])
-    return {"run_id": run_id, "report_url": url,
-            "markdown": f"| {grp['group_by']} | sum of {grp['metric']} |\n|---|---|\n{table}"}
+def run_tool(name, args, via):
+    if name not in TOOLS:
+        raise ValueError(f"unknown tool {name}")
+    st = _load()
+    if st is None:
+        st = {"rows": [], "columns": [], "numeric": [], "log": [], "version": 0}
+        load_csv(st, SAMPLE)
+    if TOOLS[name]:  # every tool except get_dashboard changes state
+        msg = TOOLS[name](st, **args)
+        st["version"] += 1
+        st["log"] = (st["log"] + [{"t": time.strftime("%H:%M:%S UTC", time.gmtime()),
+                                   "via": via, "tool": name, "msg": msg}])[-15:]
+        _save(st)
+    return {"version": st["version"], "columns": st["columns"], "numeric": st["numeric"],
+            "filter": st["filter"], "group": st["group"], "view": _view(st),
+            "log": st["log"], "rows": st["rows"], "dashboard_url": DASHBOARD_URL}
 
 
-TOOLS = {f.__name__: f for f in (load_csv, filter_rows, group_sum, render_report)}
+# ---------------- Lambda entry: both doors ----------------
+def _resp(code, body, ctype="application/json"):
+    return {"statusCode": code, "headers": {"Content-Type": ctype, "Cache-Control": "no-store"}, "body": body}
 
 
-# ---------- Lambda entry (called by AgentCore Gateway) ----------
-def lambda_handler(event, context):
-    # Gateway sends the tool name as "<targetName>___<toolName>" and the tool arguments as `event`.
-    name = context.client_context.custom["bedrockAgentCoreToolName"].split("___")[-1]
+def _http(event):
+    qs = event.get("queryStringParameters") or {}
+    if DASH_KEY and not hmac.compare_digest(qs.get("key", ""), DASH_KEY):
+        return _resp(403, json.dumps({"error": "wrong or missing ?key= in the dashboard link"}))
+    method, path = event["requestContext"]["http"]["method"], event.get("rawPath", "/")
     try:
-        return TOOLS[name](**event)
-    except Exception as e:  # return the error to the agent instead of crashing the step
-        return {"error": f"{type(e).__name__}: {e}"}
+        if method == "GET" and path == "/":
+            return _resp(200, open(f"{HERE}/dashboard.html").read(), "text/html")
+        if method == "GET" and path == "/state":
+            return _resp(200, json.dumps(run_tool("get_dashboard", {}, "dashboard")))
+        if method == "POST" and path == "/tool":
+            body = event.get("body") or "{}"
+            if event.get("isBase64Encoded"):
+                body = base64.b64decode(body).decode()
+            req = json.loads(body)
+            return _resp(200, json.dumps(run_tool(req["tool"], req.get("args", {}), "dashboard")))
+    except (ValueError, TypeError, KeyError) as e:
+        return _resp(400, json.dumps({"error": str(e)}))
+    return _resp(404, json.dumps({"error": "not found"}))
+
+
+def lambda_handler(event, context):
+    custom = getattr(getattr(context, "client_context", None), "custom", None) or {}
+    if "bedrockAgentCoreToolName" in custom:  # door 1: a Quick agent via AgentCore Gateway
+        name = custom["bedrockAgentCoreToolName"].split("___")[-1]  # "<target>___<tool>"
+        try:
+            return run_tool(name, event, "Quick agent")
+        except Exception as e:  # hand the error back to the agent instead of failing the call
+            return {"error": f"{type(e).__name__}: {e}"}
+    return _http(event)  # door 2: the dashboard via Function URL
