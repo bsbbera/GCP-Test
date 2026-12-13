@@ -26,7 +26,7 @@ This guide assumes you have **only the Amazon Quick website** (your company's Qu
   - form fields (Group by, Minimum units)
 - **Output:** a dashboard file (`dashboard.html`) you open from the chat, plus a table in the reply. Every new request makes a fresh, updated dashboard.
 
-**One honest limit:** Quick web can't host a program that keeps running. So the dashboard is **regenerated on every request**; it doesn't refresh itself in an open tab. A live, auto-refreshing dashboard plus a real tool connector needs a small server hosted outside Quick; that version is in [`hosted-mcp/`](hosted-mcp/), with an explanation at the end of this page.
+**One honest limit:** Quick web can't host a program that keeps running. So the dashboard is **regenerated on every request**; it doesn't refresh itself in an open tab. A live, auto-refreshing dashboard plus a real MCP tool connector needs a small server hosted outside Quick (see the end of this page).
 
 ## The Quick words you'll see (30-second glossary)
 
@@ -54,7 +54,7 @@ This guide assumes you have **only the Amazon Quick website** (your company's Qu
 | `sales-dashboard-skill.zip` | **Your Python code** (`dashboard.py`) plus its instructions (`SKILL.md`). **Do not unzip this one**; you upload it as-is. | Step 2 |
 | `sales.csv` | Sample data (10 rows: region, product, channel, units, price) | Steps 2, 5, 6, 7 |
 
-*(Everything else in the download is optional: `test_skill.py` tests the code on a computer with Python, and `hosted-mcp/` is the advanced version.)*
+*(The `sales-dashboard-skill` folder is the same content unzipped. You only need it if Quick refuses the zip; see Step 2.4.)*
 
 ---
 
@@ -283,10 +283,26 @@ Colleagues then install the agent: **"Customize"** → **"Agents"** → **"Brows
 
 ---
 
-## Want a live, auto-refreshing dashboard and a real MCP connector?
+## Can I do this with multiple agents? Yes.
 
-That needs a program that **keeps running on a server**, which Quick web doesn't provide.
+Quick web supports agents handing work to other agents: in Step 4 you type `@Agent name` in the main agent's instructions. Limits from the docs:
+- **Up to 20** helper agents per main agent.
+- **One level deep:** a helper can't hand off again.
+- **Published only:** helper agents must be published before you can `@` them.
 
-- **MCP server endpoint:** a web address like `https://something/mcp` where that program answers. Quick's **Connectors** page asks for that address.
-- **Where you get one:** someone hosts the program and gives you the address. Inside a company that is usually the **cloud/platform team**. Everything they need is in [`hosted-mcp/`](hosted-mcp/), including a ready-to-send request message in `hosted-mcp/QUICK_CONNECTOR_GUIDE.md` (Phase 1B, Option B1).
-- **When you have the address:** **"Customize"** → **"Connectors"** → **"Create"** → **"Cloud connector"** → **"Model Context Protocol (MCP)"** → paste it into **"MCP server endpoint"**. The rest of that guide continues from there.
+## What about Quick Apps?
+
+Not used here on purpose. According to the docs, a Quick App:
+- can't run your Python
+- can't load chart libraries from the internet
+- can't call your agents or flows directly
+
+Its charts come from Quick Sight datasets instead. The agent + skill + flow setup above is what works on Quick web today.
+
+## Later: live dashboard + real MCP connector
+
+When you get access to an AWS account, or a company server, or GitHub Codespaces is allowed:
+- Your Python can run as an **MCP server**.
+- Its web address goes into **"Customize"** → **"Connectors"** → **"Create"** → **"Cloud connector"** → **"Model Context Protocol (MCP)"** → **"MCP server endpoint"**.
+
+That version (code plus guide) is saved in this repo's history at commit `5a701ce`, in the `hosted-mcp/` folder. Ask for it when you're ready.
