@@ -40,6 +40,7 @@ flowchart LR
 | `dashboard.html` | The front end: D3 bar and pie charts, controls, add-row form, CSV upload, activity feed. It polls every 2 seconds. |
 | `tools.json` | Tool schemas you paste into AgentCore Gateway. |
 | `sales.csv` | A second dataset to upload (it adds a `channel` column). The app starts with built-in sample data. |
+| `QUICK_UI_GUIDE.md` | Click-by-click Amazon Quick UI steps (connector, agents, chat, flow, space, sharing). |
 | `test_local.py` | Runs the whole app on your laptop without AWS: self-checks, a local dashboard, and a fake "agent" call. |
 
 ---
@@ -123,69 +124,8 @@ Within 2 seconds the dashboard redraws, and the activity feed shows a yellow **Q
 2. Go to **App integration**, then **App clients**, and open the client. Copy the **Client ID** and **Client secret**.
 3. Under **Domain**, copy the domain. Your **Token URL** is `https://<domain>/oauth2/token`.
 
-## Step 6: Connect the tools to Quick
-1. In Quick, go to **Customize**, then **Connectors**, then **Create**, then **Cloud connector**, then **Model Context Protocol (MCP)**.
-2. Fill in the form:
-   - **Name:** `Dashboard Tools`
-   - **MCP server endpoint:** MCP_URL
-   - **Connection type:** Public network
-   - Click **Next**.
-3. Choose **Service authentication**. Fill in **Client ID**, **Client Secret** and **Token URL**, then click **Create and continue**.
-4. Turn on all 5 tools and click **Next**.
-
-## Step 7: Create the 4 specialist agents
-For each agent:
-1. Go to **Customize**, then **Agents**, then **Create**.
-2. **Instructions** tab: paste the agent's text from the table below.
-3. **Capabilities** tab: turn **Web search** off. Under **Connectors**, choose `Dashboard Tools` and enable **only** the tools listed for that agent.
-4. Click **Publish**.
-
-| Name | Tools | Instructions |
-|---|---|---|
-| **Data agent** | `load_csv`, `add_row` | You manage the dashboard's data. To replace data, call load_csv with the CSV text exactly as given. To add a row, call add_row with values comma-separated in the column order the tool reports. Never compute numbers yourself. Reply with what changed and the dashboard_url. |
-| **Filter agent** | `set_filter` | You set the dashboard filter. Call set_filter(column, min_value). "Remove the filter" means min_value 0. If the tool returns an error, show it. Never compute numbers yourself. Reply with the new kept count and the dashboard_url. |
-| **Grouping agent** | `set_grouping` | You change what the dashboard groups by. Call set_grouping(group_by, metric). Never compute numbers yourself. Reply with the groups exactly as returned and the dashboard_url. |
-| **Reporter agent** | `get_dashboard` | You answer questions about the dashboard. Always call get_dashboard first and use ONLY numbers it returns: never add, average or estimate yourself. Quote values exactly and finish with the dashboard_url. |
-
-## Step 8: Create the chat agent (the one you talk to)
-1. Go to **Customize**, then **Agents**, then **Create**, and name it **Dashboard Assistant**.
-2. **Instructions:**
-   ```
-   You control a live sales dashboard. You never calculate anything yourself.
-   Route each request to the right specialist:
-   - new data / add a row        -> @Data agent
-   - "only units >= N" / filters -> @Filter agent
-   - "group by X" / "show by X"  -> @Grouping agent
-   - questions about the numbers -> @Reporter agent
-   A request can need several specialists; call them in this order: Data, Filter, Grouping, Reporter.
-   Always end with the dashboard link.
-   ```
-   Type `@` and pick each agent so the names become real references *(label may differ)*.
-3. **Capabilities:** if your Quick version does not let an agent hand work to other agents, give this agent all 5 `Dashboard Tools` instead. It will still work, just as a single agent.
-4. Click **Publish**.
-
-## Step 9 (optional): A Flow as a second front end
-This gives teammates a form and a **Run** button inside Quick.
-1. Go to **Customize**, then **Flows**, then **Create**.
-2. **Inputs:**
-   - `sales_file` (file)
-   - `group_by` (text, default `region`)
-   - `min_units` (number, default `0`)
-3. **Agent steps.** For each step, set **Capabilities** to **Specific items** and pick that agent. Type `@` to insert inputs.
-   1. **Data agent:** "Load this CSV: @sales_file"
-   2. **Parallel** (flow logic) with two branches:
-      - **Filter agent:** "column units, min_value @min_units"
-      - **Grouping agent:** "group_by @group_by, metric units"
-   3. **Reporter agent:** "Summarise the dashboard and give the link"
-4. Click **Publish**, then **Share**, then pick **Viewer**.
-
-## Step 10: Demo script (5 min)
-1. Open the dashboard link on one side of the screen and Quick chat (**Dashboard Assistant**) on the other.
-2. **Chat:** "Group by product." The Grouping agent runs, the charts animate, and the feed shows **Quick agent**.
-3. **Chat:** "Only keep rows with at least 10 units, then tell me the top product." The Filter agent runs, then the Reporter. The answer quotes Python's numbers.
-4. **Dashboard:** add the row `North, Cocoa, 40, 5`. Then **chat:** "Which product is top now?" The Reporter sees the row you added in the UI.
-5. **Dashboard:** upload `sales.csv`. A new `channel` column appears. **Chat:** "group by channel".
-6. **Error path:** in chat, "group by colour". You get a Python validation error listing the valid columns.
+## Step 6 onward: everything inside Amazon Quick
+Continue in **[QUICK_UI_GUIDE.md](QUICK_UI_GUIDE.md)**: screen-by-screen clicks for the MCP connector, the 4 specialist agents, the orchestrator chat agent (multi-agent hand-off), chatting while the dashboard updates, the Flow form, a Space, and sharing.
 
 ## Troubleshooting
 | Symptom | Fix |
@@ -193,8 +133,6 @@ This gives teammates a form and a **Run** button inside Quick.
 | Dashboard says `wrong or missing ?key=` | Open the link with `?key=<DASH_KEY>` on the end. |
 | AWS returns `{"Message":"Forbidden"}` on the Function URL | The Function URL's resource-based policy is missing. Re-create the URL with auth `NONE` and let the console add the permission. |
 | Dashboard shows `offline: …` | Check the Lambda's CloudWatch logs. Most often it is S3 `AccessDenied`: the Step 2.4 policy bucket name doesn't match. |
-| Quick shows no tools | Check the gateway target is ready, then click **Sync** on the connector page. |
-| Chat answers without calling a tool | Tighten the agent's instructions ("always call…"), and make sure only `Dashboard Tools` is enabled. |
 | `KeyError: 'requestContext'` in Lambda logs | You used the Lambda console **Test** button. Use the dashboard or Quick instead. |
 
 ## Deliberately left out
