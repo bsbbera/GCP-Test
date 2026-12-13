@@ -1,0 +1,49 @@
+[
+  {
+    "name": "load_csv",
+    "description": "Loader. Parse CSV text, store it, return run_id, columns, numeric_columns, row_count. Always the first call.",
+    "inputSchema": {
+      "type": "object",
+      "properties": { "csv_text": { "type": "string", "description": "Full CSV text including header row" } },
+      "required": ["csv_text"]
+    }
+  },
+  {
+    "name": "filter_rows",
+    "description": "Filter. Keep rows where numeric column >= min_value. Needs run_id from load_csv.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "run_id": { "type": "string" },
+        "column": { "type": "string", "description": "Numeric column, e.g. units" },
+        "min_value": { "type": "number" }
+      },
+      "required": ["run_id", "column", "min_value"]
+    }
+  },
+  {
+    "name": "group_sum",
+    "description": "Grouper. Sum a numeric metric per group over the FILTERED rows. Needs load_csv and filter_rows done for this run_id.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "run_id": { "type": "string" },
+        "group_by": { "type": "string", "description": "Column to group by, e.g. region or product" },
+        "metric": { "type": "string", "description": "Numeric column to sum, e.g. units" }
+      },
+      "required": ["run_id", "group_by", "metric"]
+    }
+  },
+  {
+    "name": "render_report",
+    "description": "Renderer. Build the D3 HTML report from loader + filter + grouper results. Returns report_url and a markdown table.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "run_id": { "type": "string" },
+        "title": { "type": "string" }
+      },
+      "required": ["run_id"]
+    }
+  }
+]
