@@ -1,0 +1,11 @@
+region,product,channel,units,price
+North,Tea,Online,14,4.5
+North,Coffee,Store,7,6.0
+South,Tea,Store,9,4.5
+South,Juice,Online,21,3.0
+East,Coffee,Online,25,6.0
+East,Tea,Store,4,4.5
+West,Juice,Store,13,3.0
+West,Coffee,Online,16,6.0
+Central,Tea,Online,10,4.5
+Central,Juice,Store,6,3.0

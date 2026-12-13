@@ -11,7 +11,7 @@ Two ways to run it:
        DASH_KEY=pick-a-secret python3 mcp_server.py --http
      MCP endpoint:  http://localhost:8000/mcp   (header X-API-Key: <DASH_KEY>)
      Dashboard:     http://localhost:8000/?key=<DASH_KEY>
-     Put it on the internet with a tunnel or on any host your org allows (see QUICK_UI_GUIDE.md).
+     Put it on the internet with a tunnel or on any host your org allows (see QUICK_CONNECTOR_GUIDE.md).
 
 The tools themselves live in lambda_function.py (same code the AWS version uses).
 """
